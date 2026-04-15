@@ -32,6 +32,19 @@ namespace ModuleManager
             return databaseConfigs; 
         }
 
+        public IEnumerable<IProtoUrlConfig> ApplyPatches(IEnumerable<IPass> patches, LinkedList<IProtoUrlConfig> baselineConfigs)
+        {
+            if (patches == null) throw new ArgumentNullException(nameof(patches));
+            if (baselineConfigs == null) throw new ArgumentNullException(nameof(baselineConfigs));
+
+            foreach (IPass pass in patches)
+            {
+                ApplyPatches(baselineConfigs, pass);
+            }
+
+            return baselineConfigs;
+        }
+
         private void ApplyPatches(LinkedList<IProtoUrlConfig> databaseConfigs, IPass pass)
         {
             progress.PassStarted(pass);

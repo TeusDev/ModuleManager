@@ -42,12 +42,15 @@ namespace ModuleManager
         private class CacheStatus
         {
             public bool IsValid { get; set; }
-            public bool HasChangedFiles { get; set; }
-            public bool HasDeletedFiles { get; set; }
             public List<string> AddedFiles { get; set; } = new List<string>();
+            public List<string> ModifiedFiles { get; set; } = new List<string>();
+            public List<string> DeletedFiles { get; set; } = new List<string>();
 
-            // True if only new files were added (cache can be used as baseline)
-            public bool CanUseIncrementalPatching => IsValid && !HasChangedFiles && !HasDeletedFiles && AddedFiles.Count > 0;
+            // True if cache can be used as baseline for incremental patching
+            public bool CanUseIncrementalPatching => IsValid && (AddedFiles.Count > 0 || ModifiedFiles.Count > 0 || DeletedFiles.Count > 0);
+            
+            // True if there are any changes at all
+            public bool HasChanges => AddedFiles.Count > 0 || ModifiedFiles.Count > 0 || DeletedFiles.Count > 0;
         }
 
         private const int STATUS_UPDATE_INVERVAL_MS = 33;
@@ -98,7 +101,7 @@ namespace ModuleManager
             {
                 status = "Loading from Cache (Incremental Mode)";
                 logger.Info(status);
-                databaseConfigs = IncrementalPatch(cacheStatus.AddedFiles);
+                databaseConfigs = IncrementalPatch(cacheStatus.AddedFiles, cacheStatus.ModifiedFiles, cacheStatus.DeletedFiles);
             }
             else
             {
@@ -267,9 +270,9 @@ namespace ModuleManager
             return databaseConfigs;
         }
 
-        private IEnumerable<IProtoUrlConfig> IncrementalPatch(List<string> newFileUrls)
+        private IEnumerable<IProtoUrlConfig> IncrementalPatch(List<string> addedFileUrls, List<string> modifiedFileUrls, List<string> deletedFileUrls)
         {
-            status = "Applying patches from new mods";
+            status = "Applying incremental patches";
             logger.Info(status);
 
             if (!Directory.Exists(logsDirPath)) Directory.CreateDirectory(logsDirPath);
@@ -279,6 +282,7 @@ namespace ModuleManager
             {
                 using StreamLogger streamLogger = new StreamLogger(new FileStream(patchLogPath, FileMode.Append));
                 streamLogger.Info("\n\n=== Incremental patching started at " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " ===");
+                streamLogger.Info($"Changed files: Added={addedFileUrls.Count}, Modified={modifiedFileUrls.Count}, Deleted={deletedFileUrls.Count}");
                 logRunner.Run(streamLogger);
                 streamLogger.Info("Done!");
             });
@@ -288,6 +292,26 @@ namespace ModuleManager
             {
                 // Load cached database as baseline
                 LinkedList<IProtoUrlConfig> databaseConfigs = new LinkedList<IProtoUrlConfig>(LoadCache());
+
+                // Remove cached entries from modified and deleted files
+                HashSet<string> affectedFiles = new HashSet<string>(modifiedFileUrls);
+                foreach (var deletedFile in deletedFileUrls)
+                    affectedFiles.Add(deletedFile);
+
+                patchLogger.Info($"Removing {affectedFiles.Count} entries from affected files");
+                var nodesToRemove = databaseConfigs.Where(config => affectedFiles.Contains(config.UrlFile.GetUrlWithExtension())).ToList();
+                foreach (var nodeToRemove in nodesToRemove)
+                {
+                    var node = databaseConfigs.Find(nodeToRemove);
+                    if (node != null)
+                        databaseConfigs.Remove(node);
+                }
+                patchLogger.Info($"Database reduced from {LoadCache().Count()} to {databaseConfigs.Count} entries");
+
+                // Now extract and apply patches from modified and new files
+                HashSet<string> filesToPatch = new HashSet<string>(addedFileUrls);
+                foreach (var modFile in modifiedFileUrls)
+                    filesToPatch.Add(modFile);
 
                 IPatchProgress progress = new PatchProgress(patchLogger);
                 IEnumerable<string> mods = ModListGenerator.GenerateModList(modsAddedByAssemblies, progress, patchLogger);
@@ -299,14 +323,14 @@ namespace ModuleManager
                 IPatchCompiler patchCompiler = new PatchCompiler();
                 PatchExtractor extractor = new PatchExtractor(progress, patchLogger, needsChecker, tagListParser, protoPatchBuilder, patchCompiler);
 
-                // Extract patches only from new files
-                HashSet<string> newFileUrlSet = new HashSet<string>(newFileUrls);
-                IEnumerable<IPatch> newPatches = GameDatabase.Instance.root.AllConfigs
-                    .Where(config => newFileUrlSet.Contains(config.url))
+                // Extract patches only from changed files
+                patchLogger.Info($"Extracting patches from {filesToPatch.Count} changed files");
+                IEnumerable<IPatch> changedPatches = GameDatabase.Instance.root.AllConfigs
+                    .Where(config => filesToPatch.Contains(config.url))
                     .Select(config => extractor.ExtractPatch(config))
                     .Where(patch => patch != null);
 
-                PatchList patchList = new PatchList(mods, newPatches, progress);
+                PatchList patchList = new PatchList(mods, changedPatches, progress);
 
                 IPass currentPass = null;
                 progress.OnPassStarted.Add(delegate (IPass pass)
@@ -329,12 +353,13 @@ namespace ModuleManager
                     }
                 });
 
+                // Apply patches to the filtered database
                 PatchApplier applier = new PatchApplier(progress, patchLogger);
-                IEnumerable<IProtoUrlConfig> patchedConfigs = applier.ApplyPatches(patchList);
+                IEnumerable<IProtoUrlConfig> patchedConfigs = applier.ApplyPatches(patchList, databaseConfigs);
 
                 stopwatch.Stop();
                 StatusUpdate(progress);
-                patchLogger.Info("Done patching new mods");
+                patchLogger.Info("Done incremental patching");
 
                 // Update cache with new database state
                 status = "Updating Cache";
@@ -475,12 +500,12 @@ namespace ModuleManager
                     
                     CheckFilesChangeStatus filesStatus = CheckFilesChange(files, filesShaNode);
                     
-                    status.HasChangedFiles = filesStatus.HasChangedFiles;
-                    status.HasDeletedFiles = filesStatus.HasDeletedFiles;
                     status.AddedFiles = filesStatus.AddedFiles;
+                    status.ModifiedFiles = filesStatus.ModifiedFiles;
+                    status.DeletedFiles = filesStatus.DeletedFiles;
 
-                    status.IsValid = !filesStatus.HasChangedFiles && !filesStatus.HasDeletedFiles;
-                    status.IsValid = status.IsValid && storedSHA.Equals(configSha);
+                    // Cache is valid if external versions match (not affected by file changes)
+                    status.IsValid = storedSHA.Equals(configSha);
                     status.IsValid = status.IsValid && version.Equals(Assembly.GetExecutingAssembly().GetName().Version.ToString());
                     status.IsValid = status.IsValid && kspVersion.Equals(Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision + "." + Versioning.BuildID);
                     status.IsValid = status.IsValid && File.Exists(cachePath);
@@ -490,6 +515,10 @@ namespace ModuleManager
                     logger.Info("Cache SHA = " + storedSHA);
                     logger.Info("useCache = " + status.IsValid);
                     logger.Info("canUseIncrementalPatching = " + status.CanUseIncrementalPatching);
+                    if (status.HasChanges)
+                    {
+                        logger.Info($"  Added: {status.AddedFiles.Count}, Modified: {status.ModifiedFiles.Count}, Deleted: {status.DeletedFiles.Count}");
+                    }
                 }
             }
             
@@ -498,9 +527,9 @@ namespace ModuleManager
 
         private class CheckFilesChangeStatus
         {
-            public bool HasChangedFiles { get; set; }
-            public bool HasDeletedFiles { get; set; }
             public List<string> AddedFiles { get; set; } = new List<string>();
+            public List<string> ModifiedFiles { get; set; } = new List<string>();
+            public List<string> DeletedFiles { get; set; } = new List<string>();
         }
 
         private CheckFilesChangeStatus CheckFilesChange(UrlDir.UrlFile[] files, ConfigNode shaConfigNode)
@@ -523,11 +552,11 @@ namespace ModuleManager
                 if (fileSha == null || filesSha[url] != fileSha)
                 {
                     changes.Append("Changed : " + fileNode.GetValue("filename") + ".cfg\n");
-                    result.HasChangedFiles = true;
+                    result.ModifiedFiles.Add(url);
                 }
             }
             
-            // Check for added and remove from tracking
+            // Check for added and remove tracked files
             for (int i = 0; i < files.Length; i++)
             {
                 string url = files[i].GetUrlWithExtension();
@@ -547,11 +576,12 @@ namespace ModuleManager
             // Remaining nodes are deleted files
             foreach (ConfigNode fileNode in shaConfigNode.GetNodes())
             {
-                changes.Append("Deleted : " + fileNode.GetValue("filename") + "\n");
-                result.HasDeletedFiles = true;
+                string deletedUrl = fileNode.GetValue("filename");
+                changes.Append("Deleted : " + deletedUrl + "\n");
+                result.DeletedFiles.Add(deletedUrl);
             }
             
-            if (result.HasChangedFiles || result.HasDeletedFiles || result.AddedFiles.Count > 0)
+            if (result.AddedFiles.Count > 0 || result.ModifiedFiles.Count > 0 || result.DeletedFiles.Count > 0)
                 logger.Info(changes.ToString());
             
             return result;
