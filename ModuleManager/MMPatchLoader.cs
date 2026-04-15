@@ -38,6 +38,21 @@ namespace ModuleManager
         private string configSha;
         private readonly Dictionary<string, string> filesSha = new Dictionary<string, string>();
 
+        // Represents the current state of the cache after validation
+        private class CacheStatus
+        {
+            public bool IsValid { get; set; }
+            public List<string> AddedFiles { get; set; } = new List<string>();
+            public List<string> ModifiedFiles { get; set; } = new List<string>();
+            public List<string> DeletedFiles { get; set; } = new List<string>();
+
+            // True if cache can be used as baseline for incremental patching
+            public bool CanUseIncrementalPatching => IsValid && (AddedFiles.Count > 0 || ModifiedFiles.Count > 0 || DeletedFiles.Count > 0);
+            
+            // True if there are any changes at all
+            public bool HasChanges => AddedFiles.Count > 0 || ModifiedFiles.Count > 0 || DeletedFiles.Count > 0;
+        }
+
         private const int STATUS_UPDATE_INVERVAL_MS = 33;
 
         private readonly IEnumerable<ModListGenerator.ModAddedByAssembly> modsAddedByAssemblies;
@@ -62,157 +77,31 @@ namespace ModuleManager
             status = "Checking Cache";
             logger.Info(status);
 
-            bool useCache = false;
+            CacheStatus cacheStatus = new CacheStatus();
             try
             {
-                useCache = IsCacheUpToDate();
+                cacheStatus = CheckCache();
             }
             catch (Exception ex)
             {
-                logger.Exception("Exception in IsCacheUpToDate", ex);
+                logger.Exception("Exception while checking cache", ex);
             }
 
 #if DEBUG
-            //useCache = false;
+            //cacheStatus.IsValid = false;
 #endif
 
             IEnumerable<IProtoUrlConfig> databaseConfigs = null;
 
-            if (!useCache)
+            if (!cacheStatus.IsValid)
             {
-                if (!Directory.Exists(logsDirPath)) Directory.CreateDirectory(logsDirPath);
-                MessageQueue<ILogMessage> patchLogQueue = new MessageQueue<ILogMessage>();
-                QueueLogRunner logRunner = new QueueLogRunner(patchLogQueue);
-                ITaskStatus loggingThreadStatus = BackgroundTask.Start(delegate
-                {
-                    using StreamLogger streamLogger = new StreamLogger(new FileStream(patchLogPath, FileMode.Create));
-                    streamLogger.Info("Log started at " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff"));
-                    logRunner.Run(streamLogger);
-                    streamLogger.Info("Done!");
-                });
-                IBasicLogger patchLogger = new LogSplitter(logger, new QueueLogger(patchLogQueue));
-
-                IPatchProgress progress = new PatchProgress(patchLogger);
-                status = "Pre patch init";
-                patchLogger.Info(status);
-                IEnumerable<string> mods = ModListGenerator.GenerateModList(modsAddedByAssemblies, progress, patchLogger);
-
-                // If we don't use the cache then it is best to clean the PartDatabase.cfg
-                if (!keepPartDB && File.Exists(partDatabasePath))
-                    File.Delete(partDatabasePath);
-
-                LoadPhysicsConfig();
-
-                #region Sorting Patches
-
-                status = "Extracting patches";
-                patchLogger.Info(status);
-
-                UrlDir gameData = GameDatabase.Instance.root.children.First(dir => dir.type == UrlDir.DirectoryType.GameData && dir.name == "");
-                INeedsChecker needsChecker = new NeedsChecker(mods, gameData, progress, patchLogger);
-                ITagListParser tagListParser = new TagListParser(progress);
-                IProtoPatchBuilder protoPatchBuilder = new ProtoPatchBuilder(progress);
-                IPatchCompiler patchCompiler = new PatchCompiler();
-                PatchExtractor extractor = new PatchExtractor(progress, patchLogger, needsChecker, tagListParser, protoPatchBuilder, patchCompiler);
-
-                // Have to convert to an array because we will be removing patches
-                IEnumerable<IPatch> extractedPatches =
-                    GameDatabase.Instance.root.AllConfigs.Select(urlConfig => extractor.ExtractPatch(urlConfig)).Where(patch => patch != null);
-                PatchList patchList = new PatchList(mods, extractedPatches, progress);
-
-                #endregion
-
-                #region Applying patches
-
-                status = "Applying patches";
-                patchLogger.Info(status);
-
-                IPass currentPass = null;
-
-                progress.OnPassStarted.Add(delegate (IPass pass)
-                {
-                    currentPass = pass;
-                    StatusUpdate(progress, currentPass.Name);
-                });
-
-                System.Diagnostics.Stopwatch stopwatch = new System.Diagnostics.Stopwatch();
-                stopwatch.Start();
-
-                progress.OnPatchApplied.Add(delegate
-                {
-                    long timeRemaining = STATUS_UPDATE_INVERVAL_MS - stopwatch.ElapsedMilliseconds;
-                    if (timeRemaining < 0)
-                    {
-                        StatusUpdate(progress, currentPass.Name);
-                        stopwatch.Reset();
-                        stopwatch.Start();
-                    }
-                });
-
-                PatchApplier applier = new PatchApplier(progress, patchLogger);
-                databaseConfigs = applier.ApplyPatches(patchList);
-
-                stopwatch.Stop();
-                StatusUpdate(progress);
-
-                patchLogger.Info("Done patching");
-
-                #endregion Applying patches
-
-                #region Saving Cache
-
-                foreach (KeyValuePair<string, int> item in progress.Counter.warningFiles)
-                {
-                    patchLogger.Warning(item.Value + " warning" + (item.Value > 1 ? "s" : "") + " related to GameData/" + item.Key);
-                }
-
-                if (progress.Counter.errors > 0 || progress.Counter.exceptions > 0)
-                {
-                    foreach (KeyValuePair<string, int> item in progress.Counter.errorFiles)
-                    {
-                        errors += item.Value + " error" + (item.Value > 1 ? "s" : "") + " related to GameData/" + item.Key
-                                  + "\n";
-                    }
-
-                    patchLogger.Warning("Errors in patch prevents the creation of the cache");
-                    try
-                    {
-                        if (File.Exists(cachePath))
-                            File.Delete(cachePath);
-                        if (File.Exists(shaPath))
-                            File.Delete(shaPath);
-                    }
-                    catch (Exception e)
-                    {
-                        patchLogger.Exception("Exception while deleting stale cache ", e);
-                    }
-                }
-                else
-                {
-                    status = "Saving Cache";
-                    patchLogger.Info(status);
-                    CreateCache(databaseConfigs, progress.Counter.patchedNodes);
-                }
-
-                StatusUpdate(progress);
-
-                #endregion Saving Cache
-
-                SaveModdedTechTree(databaseConfigs);
-                SaveModdedPhysics(databaseConfigs);
-
-                logRunner.RequestStop();
-
-                while (loggingThreadStatus.IsRunning)
-                {
-                    System.Threading.Thread.Sleep(100);
-                }
-
-                if (loggingThreadStatus.IsExitedWithError)
-                {
-                    logger.Error("The patching thread threw an exception");
-                    throw loggingThreadStatus.Exception;
-                }
+                databaseConfigs = FullPatch();
+            }
+            else if (cacheStatus.CanUseIncrementalPatching)
+            {
+                status = "Loading from Cache (Incremental Mode)";
+                logger.Info(status);
+                databaseConfigs = IncrementalPatch(cacheStatus.AddedFiles, cacheStatus.ModifiedFiles, cacheStatus.DeletedFiles);
             }
             else
             {
@@ -240,6 +129,268 @@ namespace ModuleManager
             logger.Info("Ran in " + ((float)patchSw.ElapsedMilliseconds / 1000).ToString("F3") + "s");
 
             return databaseConfigs;
+        }
+
+        private IEnumerable<IProtoUrlConfig> FullPatch()
+        {
+            if (!Directory.Exists(logsDirPath)) Directory.CreateDirectory(logsDirPath);
+            MessageQueue<ILogMessage> patchLogQueue = new MessageQueue<ILogMessage>();
+            QueueLogRunner logRunner = new QueueLogRunner(patchLogQueue);
+            ITaskStatus loggingThreadStatus = BackgroundTask.Start(delegate
+            {
+                using StreamLogger streamLogger = new StreamLogger(new FileStream(patchLogPath, FileMode.Create));
+                streamLogger.Info("Log started at " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff"));
+                logRunner.Run(streamLogger);
+                streamLogger.Info("Done!");
+            });
+            IBasicLogger patchLogger = new LogSplitter(logger, new QueueLogger(patchLogQueue));
+
+            IPatchProgress progress = new PatchProgress(patchLogger);
+            status = "Pre patch init";
+            patchLogger.Info(status);
+            IEnumerable<string> mods = ModListGenerator.GenerateModList(modsAddedByAssemblies, progress, patchLogger);
+
+            // If we don't use the cache then it is best to clean the PartDatabase.cfg
+            if (!keepPartDB && File.Exists(partDatabasePath))
+                File.Delete(partDatabasePath);
+
+            LoadPhysicsConfig();
+
+            #region Sorting Patches
+
+            status = "Extracting patches";
+            patchLogger.Info(status);
+
+            UrlDir gameData = GameDatabase.Instance.root.children.First(dir => dir.type == UrlDir.DirectoryType.GameData && dir.name == "");
+            INeedsChecker needsChecker = new NeedsChecker(mods, gameData, progress, patchLogger);
+            ITagListParser tagListParser = new TagListParser(progress);
+            IProtoPatchBuilder protoPatchBuilder = new ProtoPatchBuilder(progress);
+            IPatchCompiler patchCompiler = new PatchCompiler();
+            PatchExtractor extractor = new PatchExtractor(progress, patchLogger, needsChecker, tagListParser, protoPatchBuilder, patchCompiler);
+
+            // Have to convert to an array because we will be removing patches
+            IEnumerable<IPatch> extractedPatches =
+                GameDatabase.Instance.root.AllConfigs.Select(urlConfig => extractor.ExtractPatch(urlConfig)).Where(patch => patch != null);
+            PatchList patchList = new PatchList(mods, extractedPatches, progress);
+
+            #endregion
+
+            #region Applying patches
+
+            status = "Applying patches";
+            patchLogger.Info(status);
+
+            IPass currentPass = null;
+
+            progress.OnPassStarted.Add(delegate (IPass pass)
+            {
+                currentPass = pass;
+                StatusUpdate(progress, currentPass.Name);
+            });
+
+            System.Diagnostics.Stopwatch stopwatch = new System.Diagnostics.Stopwatch();
+            stopwatch.Start();
+
+            progress.OnPatchApplied.Add(delegate
+            {
+                long timeRemaining = STATUS_UPDATE_INVERVAL_MS - stopwatch.ElapsedMilliseconds;
+                if (timeRemaining < 0)
+                {
+                    StatusUpdate(progress, currentPass.Name);
+                    stopwatch.Reset();
+                    stopwatch.Start();
+                }
+            });
+
+            PatchApplier applier = new PatchApplier(progress, patchLogger);
+            IEnumerable<IProtoUrlConfig> databaseConfigs = applier.ApplyPatches(patchList);
+
+            stopwatch.Stop();
+            StatusUpdate(progress);
+
+            patchLogger.Info("Done patching");
+
+            #endregion Applying patches
+
+            #region Saving Cache
+
+            foreach (KeyValuePair<string, int> item in progress.Counter.warningFiles)
+            {
+                patchLogger.Warning(item.Value + " warning" + (item.Value > 1 ? "s" : "") + " related to GameData/" + item.Key);
+            }
+
+            if (progress.Counter.errors > 0 || progress.Counter.exceptions > 0)
+            {
+                foreach (KeyValuePair<string, int> item in progress.Counter.errorFiles)
+                {
+                    errors += item.Value + " error" + (item.Value > 1 ? "s" : "") + " related to GameData/" + item.Key
+                              + "\n";
+                }
+
+                patchLogger.Warning("Errors in patch prevents the creation of the cache");
+                try
+                {
+                    if (File.Exists(cachePath))
+                        File.Delete(cachePath);
+                    if (File.Exists(shaPath))
+                        File.Delete(shaPath);
+                }
+                catch (Exception e)
+                {
+                    patchLogger.Exception("Exception while deleting stale cache ", e);
+                }
+            }
+            else
+            {
+                status = "Saving Cache";
+                patchLogger.Info(status);
+                CreateCache(databaseConfigs, progress.Counter.patchedNodes);
+            }
+
+            StatusUpdate(progress);
+
+            #endregion Saving Cache
+
+            SaveModdedTechTree(databaseConfigs);
+            SaveModdedPhysics(databaseConfigs);
+
+            logRunner.RequestStop();
+
+            while (loggingThreadStatus.IsRunning)
+            {
+                System.Threading.Thread.Sleep(100);
+            }
+
+            if (loggingThreadStatus.IsExitedWithError)
+            {
+                logger.Error("The patching thread threw an exception");
+                throw loggingThreadStatus.Exception;
+            }
+
+            return databaseConfigs;
+        }
+
+        private IEnumerable<IProtoUrlConfig> IncrementalPatch(List<string> addedFileUrls, List<string> modifiedFileUrls, List<string> deletedFileUrls)
+        {
+            status = "Applying incremental patches";
+            logger.Info(status);
+
+            if (!Directory.Exists(logsDirPath)) Directory.CreateDirectory(logsDirPath);
+            MessageQueue<ILogMessage> patchLogQueue = new MessageQueue<ILogMessage>();
+            QueueLogRunner logRunner = new QueueLogRunner(patchLogQueue);
+            ITaskStatus loggingThreadStatus = BackgroundTask.Start(delegate
+            {
+                using StreamLogger streamLogger = new StreamLogger(new FileStream(patchLogPath, FileMode.Append));
+                streamLogger.Info("\n\n=== Incremental patching started at " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " ===");
+                streamLogger.Info($"Changed files: Added={addedFileUrls.Count}, Modified={modifiedFileUrls.Count}, Deleted={deletedFileUrls.Count}");
+                logRunner.Run(streamLogger);
+                streamLogger.Info("Done!");
+            });
+            IBasicLogger patchLogger = new LogSplitter(logger, new QueueLogger(patchLogQueue));
+
+            try
+            {
+                // Load cached database as baseline
+                LinkedList<IProtoUrlConfig> databaseConfigs = new LinkedList<IProtoUrlConfig>(LoadCache());
+
+                // Remove cached entries from modified and deleted files
+                HashSet<string> affectedFiles = new HashSet<string>(modifiedFileUrls);
+                foreach (var deletedFile in deletedFileUrls)
+                    affectedFiles.Add(deletedFile);
+
+                patchLogger.Info($"Removing {affectedFiles.Count} entries from affected files");
+                var nodesToRemove = databaseConfigs.Where(config => affectedFiles.Contains(config.UrlFile.GetUrlWithExtension())).ToList();
+                foreach (var nodeToRemove in nodesToRemove)
+                {
+                    var node = databaseConfigs.Find(nodeToRemove);
+                    if (node != null)
+                        databaseConfigs.Remove(node);
+                }
+                patchLogger.Info($"Database reduced from {LoadCache().Count()} to {databaseConfigs.Count} entries");
+
+                // Now extract and apply patches from modified and new files
+                HashSet<string> filesToPatch = new HashSet<string>(addedFileUrls);
+                foreach (var modFile in modifiedFileUrls)
+                    filesToPatch.Add(modFile);
+
+                IPatchProgress progress = new PatchProgress(patchLogger);
+                IEnumerable<string> mods = ModListGenerator.GenerateModList(modsAddedByAssemblies, progress, patchLogger);
+
+                UrlDir gameData = GameDatabase.Instance.root.children.First(dir => dir.type == UrlDir.DirectoryType.GameData && dir.name == "");
+                INeedsChecker needsChecker = new NeedsChecker(mods, gameData, progress, patchLogger);
+                ITagListParser tagListParser = new TagListParser(progress);
+                IProtoPatchBuilder protoPatchBuilder = new ProtoPatchBuilder(progress);
+                IPatchCompiler patchCompiler = new PatchCompiler();
+                PatchExtractor extractor = new PatchExtractor(progress, patchLogger, needsChecker, tagListParser, protoPatchBuilder, patchCompiler);
+
+                // Extract patches only from changed files
+                patchLogger.Info($"Extracting patches from {filesToPatch.Count} changed files");
+                IEnumerable<IPatch> changedPatches = GameDatabase.Instance.root.AllConfigs
+                    .Where(config => filesToPatch.Contains(config.parent.GetUrlWithExtension()))
+                    .Select(config => extractor.ExtractPatch(config))
+                    .Where(patch => patch != null);
+
+                PatchList patchList = new PatchList(mods, changedPatches, progress);
+
+                IPass currentPass = null;
+                progress.OnPassStarted.Add(delegate (IPass pass)
+                {
+                    currentPass = pass;
+                    StatusUpdate(progress, currentPass.Name);
+                });
+
+                System.Diagnostics.Stopwatch stopwatch = new System.Diagnostics.Stopwatch();
+                stopwatch.Start();
+
+                progress.OnPatchApplied.Add(delegate
+                {
+                    long timeRemaining = STATUS_UPDATE_INVERVAL_MS - stopwatch.ElapsedMilliseconds;
+                    if (timeRemaining < 0)
+                    {
+                        StatusUpdate(progress, currentPass.Name);
+                        stopwatch.Reset();
+                        stopwatch.Start();
+                    }
+                });
+
+                // Apply patches to the filtered database
+                PatchApplier applier = new PatchApplier(progress, patchLogger);
+                IEnumerable<IProtoUrlConfig> patchedConfigs = applier.ApplyPatches(patchList, databaseConfigs);
+
+                stopwatch.Stop();
+                StatusUpdate(progress);
+                patchLogger.Info("Done incremental patching");
+
+                // Update cache with new database state
+                status = "Updating Cache";
+                patchLogger.Info(status);
+                CreateCache(patchedConfigs, progress.Counter.patchedNodes);
+
+                // Save updated tech tree and physics
+                SaveModdedTechTree(patchedConfigs);
+                SaveModdedPhysics(patchedConfigs);
+
+                logRunner.RequestStop();
+
+                while (loggingThreadStatus.IsRunning)
+                {
+                    System.Threading.Thread.Sleep(100);
+                }
+
+                if (loggingThreadStatus.IsExitedWithError)
+                {
+                    logger.Error("The incremental patching thread threw an exception");
+                    throw loggingThreadStatus.Exception;
+                }
+
+                return patchedConfigs;
+            }
+            catch (Exception ex)
+            {
+                logger.Exception("Exception during incremental patching, falling back to full patch", ex);
+                // On error, fall back to full patch
+                return FullPatch();
+            }
         }
 
         private void LoadPhysicsConfig()
@@ -276,7 +427,7 @@ namespace ModuleManager
             configs.First().Node.Save(physicsPath);
         }
 
-        private bool IsCacheUpToDate()
+        private CacheStatus CheckCache()
         {
             Stopwatch sw = new Stopwatch();
             sw.Start();
@@ -335,7 +486,8 @@ namespace ModuleManager
             logger.Info("SHA generated in " + ((float)sw.ElapsedMilliseconds / 1000).ToString("F3") + "s");
             logger.Info("      SHA = " + configSha);
 
-            bool useCache = false;
+            CacheStatus status = new CacheStatus();
+            
             if (File.Exists(shaPath))
             {
                 ConfigNode shaConfigNode = ConfigNode.Load(shaPath);
@@ -345,27 +497,49 @@ namespace ModuleManager
                     string version = shaConfigNode.GetValue("version");
                     string kspVersion = shaConfigNode.GetValue("KSPVersion");
                     ConfigNode filesShaNode = shaConfigNode.GetNode("FilesSHA");
-                    useCache = CheckFilesChange(files, filesShaNode);
-                    useCache = useCache && storedSHA.Equals(configSha);
-                    useCache = useCache && version.Equals(Assembly.GetExecutingAssembly().GetName().Version.ToString());
-                    useCache = useCache && kspVersion.Equals(Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision + "." + Versioning.BuildID);
-                    useCache = useCache && File.Exists(cachePath);
-                    useCache = useCache && File.Exists(physicsPath);
-                    useCache = useCache && File.Exists(techTreePath);
+                    
+                    CheckFilesChangeStatus filesStatus = CheckFilesChange(files, filesShaNode);
+                    
+                    status.AddedFiles = filesStatus.AddedFiles;
+                    status.ModifiedFiles = filesStatus.ModifiedFiles;
+                    status.DeletedFiles = filesStatus.DeletedFiles;
+
+                    bool versionCompatible = version.Equals(Assembly.GetExecutingAssembly().GetName().Version.ToString());
+                    bool kspCompatible = kspVersion.Equals(Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision + "." + Versioning.BuildID);
+                    bool cacheFilesPresent = File.Exists(cachePath) && File.Exists(physicsPath) && File.Exists(techTreePath);
+                    bool shaMatches = storedSHA.Equals(configSha);
+
+                    // If files changed we can still use cache as a baseline for incremental patching.
+                    status.IsValid = versionCompatible && kspCompatible && cacheFilesPresent && (status.HasChanges || shaMatches);
+                    
                     logger.Info("Cache SHA = " + storedSHA);
-                    logger.Info("useCache = " + useCache);
+                    logger.Info("useCache = " + status.IsValid);
+                    logger.Info("canUseIncrementalPatching = " + status.CanUseIncrementalPatching);
+                    if (status.HasChanges)
+                    {
+                        logger.Info($"  Added: {status.AddedFiles.Count}, Modified: {status.ModifiedFiles.Count}, Deleted: {status.DeletedFiles.Count}");
+                    }
                 }
             }
-            return useCache;
+            
+            return status;
         }
 
-        private bool CheckFilesChange(UrlDir.UrlFile[] files, ConfigNode shaConfigNode)
+        private class CheckFilesChangeStatus
         {
-            bool noChange = true;
+            public List<string> AddedFiles { get; set; } = new List<string>();
+            public List<string> ModifiedFiles { get; set; } = new List<string>();
+            public List<string> DeletedFiles { get; set; } = new List<string>();
+        }
+
+        private CheckFilesChangeStatus CheckFilesChange(UrlDir.UrlFile[] files, ConfigNode shaConfigNode)
+        {
+            CheckFilesChangeStatus result = new CheckFilesChangeStatus();
             StringBuilder changes = new StringBuilder();
 
             changes.Append("Changes :\n");
 
+            // Check for modified files
             for (int i = 0; i < files.Length; i++)
             {
                 string url = files[i].GetUrlWithExtension();
@@ -378,9 +552,11 @@ namespace ModuleManager
                 if (fileSha == null || filesSha[url] != fileSha)
                 {
                     changes.Append("Changed : " + fileNode.GetValue("filename") + ".cfg\n");
-                    noChange = false;
+                    result.ModifiedFiles.Add(url);
                 }
             }
+            
+            // Check for added and remove tracked files
             for (int i = 0; i < files.Length; i++)
             {
                 string url = files[i].GetUrlWithExtension();
@@ -389,18 +565,26 @@ namespace ModuleManager
                 if (fileNode == null)
                 {
                     changes.Append("Added   : " + url + "\n");
-                    noChange = false;
+                    result.AddedFiles.Add(url);
                 }
-                shaConfigNode.RemoveNode(fileNode);
+                else
+                {
+                    shaConfigNode.RemoveNode(fileNode);
+                }
             }
+            
+            // Remaining nodes are deleted files
             foreach (ConfigNode fileNode in shaConfigNode.GetNodes())
             {
-                changes.Append("Deleted : " + fileNode.GetValue("filename") + "\n");
-                noChange = false;
+                string deletedUrl = fileNode.GetValue("filename");
+                changes.Append("Deleted : " + deletedUrl + "\n");
+                result.DeletedFiles.Add(deletedUrl);
             }
-            if (!noChange)
+            
+            if (result.AddedFiles.Count > 0 || result.ModifiedFiles.Count > 0 || result.DeletedFiles.Count > 0)
                 logger.Info(changes.ToString());
-            return noChange;
+            
+            return result;
         }
 
         private ConfigNode GetFileNode(ConfigNode shaConfigNode, string filename)
