@@ -598,6 +598,28 @@ namespace ModuleManager
             return null;
         }
 
+        private void SnapshotPreUpdateCacheFiles()
+        {
+            try
+            {
+                if (File.Exists(cachePath))
+                {
+                    File.Copy(cachePath, preUpdateCachePath, true);
+                    logger.Info("Saved pre-update cache snapshot to " + preUpdateCachePath);
+                }
+
+                if (File.Exists(shaPath))
+                {
+                    File.Copy(shaPath, preUpdateShaPath, true);
+                    logger.Info("Saved pre-update SHA snapshot to " + preUpdateShaPath);
+                }
+            }
+            catch (Exception e)
+            {
+                logger.Exception("Exception while creating pre-update cache snapshot", e);
+            }
+        }
+
 
         private void CreateCache(IEnumerable<IProtoUrlConfig> databaseConfigs, int patchedNodeCount)
         {
@@ -636,6 +658,7 @@ namespace ModuleManager
             }
 
             logger.Info("Saving cache");
+            SnapshotPreUpdateCacheFiles();
 
             try
             {
