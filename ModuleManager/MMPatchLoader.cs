@@ -391,7 +391,10 @@ namespace ModuleManager
                     changes.Append("Added   : " + url + "\n");
                     noChange = false;
                 }
-                shaConfigNode.RemoveNode(fileNode);
+                else
+                {
+                    shaConfigNode.RemoveNode(fileNode);
+                }
             }
             foreach (ConfigNode fileNode in shaConfigNode.GetNodes())
             {
