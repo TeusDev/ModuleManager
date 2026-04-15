@@ -326,7 +326,7 @@ namespace ModuleManager
                 // Extract patches only from changed files
                 patchLogger.Info($"Extracting patches from {filesToPatch.Count} changed files");
                 IEnumerable<IPatch> changedPatches = GameDatabase.Instance.root.AllConfigs
-                    .Where(config => filesToPatch.Contains(config.url))
+                    .Where(config => filesToPatch.Contains(config.parent.GetUrlWithExtension()))
                     .Select(config => extractor.ExtractPatch(config))
                     .Where(patch => patch != null);
 
@@ -504,13 +504,13 @@ namespace ModuleManager
                     status.ModifiedFiles = filesStatus.ModifiedFiles;
                     status.DeletedFiles = filesStatus.DeletedFiles;
 
-                    // Cache is valid if external versions match (not affected by file changes)
-                    status.IsValid = storedSHA.Equals(configSha);
-                    status.IsValid = status.IsValid && version.Equals(Assembly.GetExecutingAssembly().GetName().Version.ToString());
-                    status.IsValid = status.IsValid && kspVersion.Equals(Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision + "." + Versioning.BuildID);
-                    status.IsValid = status.IsValid && File.Exists(cachePath);
-                    status.IsValid = status.IsValid && File.Exists(physicsPath);
-                    status.IsValid = status.IsValid && File.Exists(techTreePath);
+                    bool versionCompatible = version.Equals(Assembly.GetExecutingAssembly().GetName().Version.ToString());
+                    bool kspCompatible = kspVersion.Equals(Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision + "." + Versioning.BuildID);
+                    bool cacheFilesPresent = File.Exists(cachePath) && File.Exists(physicsPath) && File.Exists(techTreePath);
+                    bool shaMatches = storedSHA.Equals(configSha);
+
+                    // If files changed we can still use cache as a baseline for incremental patching.
+                    status.IsValid = versionCompatible && kspCompatible && cacheFilesPresent && (status.HasChanges || shaMatches);
                     
                     logger.Info("Cache SHA = " + storedSHA);
                     logger.Info("useCache = " + status.IsValid);
