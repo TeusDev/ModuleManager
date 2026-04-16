@@ -1,8 +1,18 @@
 param(
     [string]$BuildConfiguration = "Release",
     [string]$ProjectName = "ModuleManager",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$Wipe
 )
+
+$remainingArgs = @($args)
+if ($BuildConfiguration -eq "--wipe") {
+    $Wipe = $true
+    $BuildConfiguration = "Release"
+    $remainingArgs = @()
+}
+
+$Wipe = $Wipe -or ($remainingArgs -contains "--wipe")
 
 $ErrorActionPreference = "Stop"
 
@@ -82,6 +92,21 @@ function Invoke-Build {
     Push-Location $repoRoot
     try {
         $msbuild = Get-Command msbuild -ErrorAction SilentlyContinue
+        if (-not $msbuild) {
+            $msbuildFallbacks = @(
+                "C:\BuildTools2022\MSBuild\Current\Bin\MSBuild.exe",
+                "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe",
+                "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe"
+            )
+
+            foreach ($candidate in $msbuildFallbacks) {
+                if (Test-Path $candidate) {
+                    $msbuild = @{ Path = $candidate }
+                    break
+                }
+            }
+        }
+
         if ($msbuild) {
             Write-Host "Building with MSBuild"
             & $msbuild.Path $projectFile @buildProps /m
@@ -141,9 +166,26 @@ if (Test-Path $mdbPath) {
     Copy-Item $mdbPath $gameDataDir -Force
 }
 
-$cachePath = Join-Path $gameDataDir "ModuleManager.ConfigCache"
-if (Test-Path $cachePath) {
-    Remove-Item $cachePath -Force
+if ($Wipe) {
+    $wipeTargets = @(
+        (Join-Path $gameDataDir "ModuleManager.ConfigCache"),
+        (Join-Path $gameDataDir "ModuleManager.ConfigCache.pre_update"),
+        (Join-Path $gameDataDir "ModuleManager.ConfigSHA"),
+        (Join-Path $gameDataDir "ModuleManager.ConfigSHA.pre_update"),
+        (Join-Path $gameDataDir "ModuleManager.Physics"),
+        (Join-Path $gameDataDir "ModuleManager.TechTree")
+    )
+
+    $wipedCount = 0
+
+    foreach ($wipeTarget in $wipeTargets) {
+        if (Test-Path $wipeTarget) {
+            Remove-Item $wipeTarget -Force
+            $wipedCount++
+        }
+    }
+
+    Write-Host "Wipe completed: removed $wipedCount ModuleManager cache file(s)"
 }
 
 Write-Host "Build and deploy completed: $installRoot"
