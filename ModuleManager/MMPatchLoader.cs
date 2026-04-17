@@ -37,7 +37,7 @@ namespace ModuleManager
 
         private string configSha;
         private readonly Dictionary<string, string> filesSha = new Dictionary<string, string>();
-        private string runReportLine = "Run report: result=unknown; mode=unknown; qty=unknown";
+        private string runReportLine = "Execution Report | Outcome: Pending | Scenario: Unknown | Patches Applied: Unknown";
 
         // Represents the current state of the cache after validation
         private class CacheStatus
@@ -76,7 +76,7 @@ namespace ModuleManager
         {
             Stopwatch patchSw = new Stopwatch();
             patchSw.Start();
-            runReportLine = "Run report: result=unknown; mode=unknown; qty=unknown";
+            runReportLine = BuildRunReport("Pending", "Unknown", "Patches Applied: Unknown");
 
             status = "Checking cache";
             logger.Info(status);
@@ -146,6 +146,31 @@ namespace ModuleManager
                 patchSw.Stop();
                 logger.Info("Ran in " + ((float)patchSw.ElapsedMilliseconds / 1000).ToString("F3") + "s");
             }
+        }
+
+        private static string BuildRunReport(string outcome, string scenario, params string[] fields)
+        {
+            StringBuilder builder = new StringBuilder("Execution Report");
+            builder.Append(" | Outcome: ").Append(outcome);
+            builder.Append(" | Scenario: ").Append(scenario);
+
+            if (fields != null)
+            {
+                foreach (string field in fields)
+                {
+                    if (!string.IsNullOrWhiteSpace(field))
+                    {
+                        builder.Append(" | ").Append(field);
+                    }
+                }
+            }
+
+            return builder.ToString();
+        }
+
+        private static string GetOutcomeLabel(int errors, int exceptions)
+        {
+            return (errors > 0 || exceptions > 0) ? "Completed with Errors" : "Success";
         }
 
         private IEnumerable<IProtoUrlConfig> FullPatch()
@@ -305,12 +330,15 @@ namespace ModuleManager
             }
 
             int finalPatchCount = databaseConfigs.Count();
-            string result = (progress.Counter.errors > 0 || progress.Counter.exceptions > 0) ? "done-with-errors" : "ok";
-            runReportLine = "Run report: result=" + result + "; mode=full; finalPatches=" + finalPatchCount + "; extracted=" + extractedPatches.Count
-                            + "; applied=" + progress.Counter.patchedNodes
-                            + "; warnings=" + progress.Counter.warnings
-                            + "; errors=" + progress.Counter.errors
-                            + "; exceptions=" + progress.Counter.exceptions;
+            runReportLine = BuildRunReport(
+                GetOutcomeLabel(progress.Counter.errors, progress.Counter.exceptions),
+                "Full Patch",
+                "Patches Applied: " + progress.Counter.patchedNodes,
+                "Final Config Entries: " + finalPatchCount,
+                "Extracted Patches: " + extractedPatches.Count,
+                "Warnings: " + progress.Counter.warnings,
+                "Errors: " + progress.Counter.errors,
+                "Exceptions: " + progress.Counter.exceptions);
 
             status = "Full patch done";
             logger.Info(status);
@@ -464,13 +492,16 @@ namespace ModuleManager
                 }
 
                 int finalPatchCount = patchedConfigs.Count();
-                string result = (progress.Counter.errors > 0 || progress.Counter.exceptions > 0) ? "done-with-errors" : "ok";
-                runReportLine = "Run report: result=" + result + "; mode=incremental; finalPatches=" + finalPatchCount + "; extracted=" + changedPatches.Count
-                                + "; applied=" + progress.Counter.patchedNodes
-                                + "; baseline=" + baselineConfigCount + "->" + databaseConfigs.Count
-                                + "; warnings=" + progress.Counter.warnings
-                                + "; errors=" + progress.Counter.errors
-                                + "; exceptions=" + progress.Counter.exceptions;
+                runReportLine = BuildRunReport(
+                    GetOutcomeLabel(progress.Counter.errors, progress.Counter.exceptions),
+                    "Incremental Patch",
+                    "Patches Applied: " + progress.Counter.patchedNodes,
+                    "Final Config Entries: " + finalPatchCount,
+                    "Extracted Patches: " + changedPatches.Count,
+                    "Baseline Entries: " + baselineConfigCount + " to " + databaseConfigs.Count,
+                    "Warnings: " + progress.Counter.warnings,
+                    "Errors: " + progress.Counter.errors,
+                    "Exceptions: " + progress.Counter.exceptions);
 
                 status = "Incremental patch done";
                 logger.Info(status);
@@ -482,7 +513,14 @@ namespace ModuleManager
                 logger.Exception("Exception during incremental patching, falling back to full patch", ex);
                 status = "Incremental patch failed -> full patch";
                 logger.Warning(status);
-                runReportLine = "Run report: result=fallback; mode=incremental; extracted=unknown; applied=unknown; warnings=unknown; errors=unknown; exceptions=1";
+                runReportLine = BuildRunReport(
+                    "Fallback to Full Patch",
+                    "Incremental Patch",
+                    "Patches Applied: Unknown",
+                    "Extracted Patches: Unknown",
+                    "Warnings: Unknown",
+                    "Errors: Unknown",
+                    "Exceptions: 1");
                 // On error, fall back to full patch
                 return FullPatch();
             }
@@ -958,8 +996,13 @@ namespace ModuleManager
             if (cachedPatchedNodeCount >= 0)
                 logger.Info("Cache metadata: last patch pass applied " + cachedPatchedNodeCount + " patch" + (cachedPatchedNodeCount != 1 ? "es" : ""));
 
-            runReportLine = "Run report: result=ok; mode=cache-load; finalPatches=" + databaseConfigs.Count + "; cachedConfigs=" + databaseConfigs.Count
-                            + "; cachedPatchedNodes=" + (cachedPatchedNodeCount >= 0 ? cachedPatchedNodeCount.ToString() : "unknown");
+            runReportLine = BuildRunReport(
+                "Success",
+                "Cache Load",
+                "Patches Applied (Cached): " + (cachedPatchedNodeCount >= 0 ? cachedPatchedNodeCount.ToString() : "Unknown"),
+                "Final Config Entries: " + databaseConfigs.Count,
+                "Cached Config Entries: " + databaseConfigs.Count,
+                "Cached Patched Nodes: " + (cachedPatchedNodeCount >= 0 ? cachedPatchedNodeCount.ToString() : "Unknown"));
 
             logger.Info("Cache loaded");
 

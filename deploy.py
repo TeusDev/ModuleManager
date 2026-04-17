@@ -84,6 +84,15 @@ def run_checked(cmd: Iterable[str], cwd: Path) -> None:
         raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(cmd)}")
 
 
+def invoke_build_info(repo_root: Path) -> None:
+    build_script = repo_root / "build.py"
+    if not build_script.exists():
+        raise RuntimeError(f"Expected build utility to exist: {build_script}")
+
+    # Keep this non-recursive: build.py info does not call deploy.py.
+    run_checked([sys.executable, str(build_script), "info"], repo_root)
+
+
 def invoke_build(repo_root: Path, project_file: Path, install_root: Path, configuration: str, skip_build: bool) -> None:
     if not project_file.exists():
         raise RuntimeError(f"Expected project file to exist: {project_file}")
@@ -161,6 +170,7 @@ def main() -> int:
     if not game_data_dir.exists():
         raise RuntimeError(f"Expected GameData directory to exist: {game_data_dir}")
 
+    invoke_build_info(repo_root)
     invoke_build(repo_root, project_file, install_root, args.build_configuration, args.skip_build)
 
     target_dir = project_dir / "bin" / args.build_configuration
