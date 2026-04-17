@@ -210,6 +210,6 @@
   <ItemGroup />
   <Import Project="$(MSBuildBinPath)\Microsoft.CSharp.targets" />
   <PropertyGroup>
-    <PostBuildEvent>sh -c "TARGET_PATH='$(TargetPath)' TARGET_DIR='$(TargetDir)' TARGET_NAME='$(TargetName)' sh '$(ProjectDir)/copy_build.sh'"</PostBuildEvent>
+    <PostBuildEvent>python "$(ProjectDir)copy_build.py" --target-path "$(TargetPath)" --target-dir "$(TargetDir)" --target-name "$(TargetName)"</PostBuildEvent>
   </PropertyGroup>
 </Project>
