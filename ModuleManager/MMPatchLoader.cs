@@ -1001,8 +1001,7 @@ namespace ModuleManager
                 "Cache Load",
                 "Patches Applied (Cached): " + (cachedPatchedNodeCount >= 0 ? cachedPatchedNodeCount.ToString() : "Unknown"),
                 "Final Config Entries: " + databaseConfigs.Count,
-                "Cached Config Entries: " + databaseConfigs.Count,
-                "Cached Patched Nodes: " + (cachedPatchedNodeCount >= 0 ? cachedPatchedNodeCount.ToString() : "Unknown"));
+                "Cached Config Entries: " + databaseConfigs.Count);
 
             logger.Info("Cache loaded");
 
