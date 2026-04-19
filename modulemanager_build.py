@@ -23,7 +23,7 @@ def default_kspdir() -> str:
 
 
 def build_dll(repo_root: Path, configuration: str = "Release") -> Path:
-    run_checked(["python", "deploy.py", "--build-configuration", configuration], repo_root)
+    run_checked(["python", "modulemanager_deploy.py", "--build-configuration", configuration], repo_root)
     return repo_root / "ModuleManager" / "bin" / configuration / "ModuleManager.dll"
 
 
