@@ -38,6 +38,7 @@ namespace ModuleManager
         private string configSha;
         private readonly Dictionary<string, string> filesSha = new Dictionary<string, string>();
         private string runReportLine = "Execution Report | Outcome: Pending | Scenario: Unknown | Patches Applied: Unknown";
+        private int lastCachedPatchedNodeCount = -1;
 
         // Represents the current state of the cache after validation
         private class CacheStatus
@@ -306,7 +307,7 @@ namespace ModuleManager
             {
                 status = "Full patch: writing cache";
                 patchLogger.Info(status);
-                CreateCache(databaseConfigs, progress.Counter.patchedNodes);
+                CreateCache(databaseConfigs, progress.Counter.patchedNodes, progress.Counter.patchedNodes);
             }
 
             StatusUpdate(progress);
@@ -329,13 +330,10 @@ namespace ModuleManager
                 throw loggingThreadStatus.Exception;
             }
 
-            int finalPatchCount = databaseConfigs.Count();
             runReportLine = BuildRunReport(
                 GetOutcomeLabel(progress.Counter.errors, progress.Counter.exceptions),
                 "Full Patch",
                 "Patches Applied: " + progress.Counter.patchedNodes,
-                "Final Config Entries: " + finalPatchCount,
-                "Extracted Patches: " + extractedPatches.Count,
                 "Warnings: " + progress.Counter.warnings,
                 "Errors: " + progress.Counter.errors,
                 "Exceptions: " + progress.Counter.exceptions);
@@ -467,10 +465,11 @@ namespace ModuleManager
                 StatusUpdate(progress);
                 patchLogger.Info("Done incremental patching");
 
-                // Update cache with new database state
                 status = "Incremental patch: writing updated cache";
                 patchLogger.Info(status);
-                CreateCache(patchedConfigs, progress.Counter.patchedNodes);
+                // Preserve the full-patch baseline in fullPatchedNodeCount so it stays
+                // consistent with what a fresh full patch would report.
+                CreateCache(patchedConfigs, progress.Counter.patchedNodes, lastCachedPatchedNodeCount);
 
                 // Save updated tech tree and physics
                 status = "Incremental patch: saving updated TechTree and Physics";
@@ -491,14 +490,11 @@ namespace ModuleManager
                     throw loggingThreadStatus.Exception;
                 }
 
-                int finalPatchCount = patchedConfigs.Count();
                 runReportLine = BuildRunReport(
                     GetOutcomeLabel(progress.Counter.errors, progress.Counter.exceptions),
                     "Incremental Patch",
-                    "Patches Applied: " + progress.Counter.patchedNodes,
-                    "Final Config Entries: " + finalPatchCount,
-                    "Extracted Patches: " + changedPatches.Count,
-                    "Baseline Entries: " + baselineConfigCount + " to " + databaseConfigs.Count,
+                    "Patches Applied: " + (lastCachedPatchedNodeCount >= 0 ? lastCachedPatchedNodeCount.ToString() : "Unknown"),
+                    "This Run: " + progress.Counter.patchedNodes,
                     "Warnings: " + progress.Counter.warnings,
                     "Errors: " + progress.Counter.errors,
                     "Exceptions: " + progress.Counter.exceptions);
@@ -517,7 +513,7 @@ namespace ModuleManager
                     "Fallback to Full Patch",
                     "Incremental Patch",
                     "Patches Applied: Unknown",
-                    "Extracted Patches: Unknown",
+                    "New Patches: Unknown",
                     "Warnings: Unknown",
                     "Errors: Unknown",
                     "Exceptions: 1");
@@ -846,7 +842,7 @@ namespace ModuleManager
         }
 
 
-        private void CreateCache(IEnumerable<IProtoUrlConfig> databaseConfigs, int patchedNodeCount)
+        private void CreateCache(IEnumerable<IProtoUrlConfig> databaseConfigs, int patchedNodeCount, int fullPatchedNodeCount = -1)
         {
             ConfigNode shaConfigNode = new ConfigNode();
             shaConfigNode.AddValue("SHA", configSha);
@@ -857,6 +853,8 @@ namespace ModuleManager
             ConfigNode cache = new ConfigNode();
 
             cache.AddValue("patchedNodeCount", patchedNodeCount.ToString());
+            if (fullPatchedNodeCount >= 0)
+                cache.AddValue("fullPatchedNodeCount", fullPatchedNodeCount.ToString());
 
             IProtoUrlConfig[] configs = databaseConfigs as IProtoUrlConfig[] ?? databaseConfigs.ToArray();
             int totalConfigCount = configs.Length;
@@ -960,6 +958,14 @@ namespace ModuleManager
             if (cache.HasValue("patchedNodeCount"))
                 int.TryParse(cache.GetValue("patchedNodeCount"), out cachedPatchedNodeCount);
 
+            // fullPatchedNodeCount is written only by FullPatch and preserved by IncrementalPatch.
+            // Prefer it over patchedNodeCount, which IncrementalPatch may have set to a small incremental value.
+            int fullPatchedNodeCount = -1;
+            if (cache.HasValue("fullPatchedNodeCount"))
+                int.TryParse(cache.GetValue("fullPatchedNodeCount"), out fullPatchedNodeCount);
+
+            lastCachedPatchedNodeCount = fullPatchedNodeCount >= 0 ? fullPatchedNodeCount : cachedPatchedNodeCount;
+
             // Create the fake file where we load the physic config cache
             UrlDir gameDataDir = GameDatabase.Instance.root.AllDirectories.First(d => d.path.EndsWith("GameData") && d.name == "" && d.url == "");
             // need to use a file with a cfg extension to get the right fileType or you can't AddConfig on it
@@ -999,9 +1005,8 @@ namespace ModuleManager
             runReportLine = BuildRunReport(
                 "Success",
                 "Cache Load",
-                "Patches Applied (Cached): " + (cachedPatchedNodeCount >= 0 ? cachedPatchedNodeCount.ToString() : "Unknown"),
-                "Final Config Entries: " + databaseConfigs.Count,
-                "Cached Config Entries: " + databaseConfigs.Count);
+                "Configs: " + databaseConfigs.Count,
+                "Patches Applied: " + (lastCachedPatchedNodeCount >= 0 ? lastCachedPatchedNodeCount.ToString() : "Unknown"));
 
             logger.Info("Cache loaded");
 
