@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="12.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
@@ -210,6 +210,6 @@
   <ItemGroup />
   <Import Project="$(MSBuildBinPath)\Microsoft.CSharp.targets" />
   <PropertyGroup>
-    <PostBuildEvent>python "$(ProjectDir)copy_build.py" --target-path "$(TargetPath)" --target-dir "$(TargetDir)" --target-name "$(TargetName)"</PostBuildEvent>
+    <PostBuildEvent>python "$(ProjectDir)modulemanager_copy_build.py" --target-path "$(TargetPath)" --target-dir "$(TargetDir)" --target-name "$(TargetName)"</PostBuildEvent>
   </PropertyGroup>
 </Project>

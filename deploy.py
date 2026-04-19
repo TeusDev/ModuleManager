@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Cross-platform build and deploy script for ModuleManager."""
+"""Cross-platform build and deploy script for ModuleManager.
+
+Handles the full compile-then-deploy cycle: resolves the KSP install root,
+selects the best available build tool, compiles the C# project, removes any
+stale versioned DLLs from GameData, and copies the fresh artifacts.  The
+optional --wipe flag additionally purges ModuleManager's on-disk cache so
+KSP starts with a clean config parse on the next launch.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +20,10 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 
+# Why: shutil.which("msbuild") only finds MSBuild when it is on PATH, which is
+# not the case for Visual Studio installations that intentionally do not modify
+# PATH.  These known locations cover BuildTools and Community editions so
+# developers can build without running a VS Developer Command Prompt first.
 MSBUILD_FALLBACKS = [
     r"C:\BuildTools2022\MSBuild\Current\Bin\MSBuild.exe",
     r"C:\Program Files\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe",
@@ -21,6 +32,12 @@ MSBUILD_FALLBACKS = [
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse CLI arguments, preserving backward-compatible --wipe handling.
+
+    The duplicate legacy_wipe check exists because an older shell wrapper
+    passed --wipe as a positional word that argparse would not recognise;
+    scanning sys.argv keeps that workflow working without changing the wrapper.
+    """
     parser = argparse.ArgumentParser(description="Build and deploy ModuleManager")
     parser.add_argument("--build-configuration", default="Release")
     parser.add_argument("--project-name", default="ModuleManager")
@@ -34,6 +51,13 @@ def parse_args() -> argparse.Namespace:
 
 
 def read_install_root(repo_root: Path) -> Path:
+    """Resolve the KSP installation root, preferring the environment variable.
+
+    KSPDIR is read from the environment rather than required as a CLI argument
+    so that the path is never exposed in shell history, build logs, or CI
+    pipeline transcripts.  deploy.user.cfg acts as a local developer fallback
+    that is gitignored, keeping personal machine paths out of version control.
+    """
     env_kspdir = os.environ.get("KSPDIR")
     if env_kspdir:
         return Path(env_kspdir)
@@ -52,6 +76,13 @@ def read_install_root(repo_root: Path) -> Path:
 
 
 def get_ksp_managed_dir(install_root: Path) -> Path:
+    """Locate the directory containing KSP's managed assemblies.
+
+    KSP ships different Data directory names depending on the platform and
+    whether it is the 32-bit or 64-bit build.  Probing for Assembly-CSharp.dll
+    is more reliable than pattern-matching directory names because it confirms
+    the assemblies the C# compiler actually needs are present there.
+    """
     candidates = [
         install_root / "KSP_x64_Data" / "Managed",
         install_root / "KSP_Data" / "Managed",
@@ -66,6 +97,14 @@ def get_ksp_managed_dir(install_root: Path) -> Path:
 
 
 def resolve_msbuild() -> Optional[Path]:
+    """Return the path to MSBuild, checking PATH then the known fallback locations.
+
+    MSBuild is strongly preferred over dotnet build for this project because
+    the .csproj targets a legacy .NET Framework moniker (net471) that the
+    dotnet SDK toolchain handles less predictably, particularly around
+    framework reference resolution on machines that lack the full .NET 4.7.1
+    targeting pack.
+    """
     msbuild = shutil.which("msbuild")
     if msbuild:
         return Path(msbuild)
@@ -79,12 +118,34 @@ def resolve_msbuild() -> Optional[Path]:
 
 
 def run_checked(cmd: Iterable[str], cwd: Path) -> None:
+    """Run a subprocess and raise RuntimeError on non-zero exit.
+
+    check=False is used deliberately so the error message can include the
+    full command string, which CalledProcessError does not format readably.
+    """
     result = subprocess.run(list(cmd), cwd=str(cwd), check=False)
     if result.returncode != 0:
         raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(cmd)}")
 
 
 def invoke_build(repo_root: Path, project_file: Path, install_root: Path, configuration: str, skip_build: bool) -> None:
+    """Compile the project using MSBuild if available, falling back to dotnet build.
+
+    The build_props list suppresses the project's post-build event in both
+    tool paths because that event runs a shell copy command that assumes a
+    specific Windows environment and would fail on Linux or in CI.  The deploy
+    step in main() performs the copy in a cross-platform way instead.
+
+    When the NuGet-restored .NET Framework reference assemblies are present,
+    TargetFrameworkRootPath and FrameworkPathOverride redirect the compiler to
+    them so the build does not depend on the host machine having the .NET 4.7.1
+    targeting pack installed system-wide.
+
+    For the dotnet path specifically, PreBuildEvent is also blanked out because
+    dotnet build honours it even when RunPostBuildEvent=Never is set, which
+    would cause spurious failures on machines where the event's shell commands
+    are not available.
+    """
     if not project_file.exists():
         raise RuntimeError(f"Expected project file to exist: {project_file}")
 
@@ -116,6 +177,9 @@ def invoke_build(repo_root: Path, project_file: Path, install_root: Path, config
     dotnet = shutil.which("dotnet")
     if dotnet:
         print("Building with dotnet build")
+        # Why: dotnet build does not suppress PreBuildEvent via RunPostBuildEvent=Never,
+        # so it must be blanked explicitly to prevent event commands designed for
+        # a Visual Studio environment from failing in headless or cross-platform builds.
         run_checked([dotnet, "build", str(project_file), "-c", configuration, *build_props], repo_root)
         return
 
@@ -123,11 +187,19 @@ def invoke_build(repo_root: Path, project_file: Path, install_root: Path, config
 
 
 def copy_if_exists(src: Path, dest: Path) -> None:
+    """Copy src to dest only when src exists, silently skipping absent optional files."""
     if src.exists():
         shutil.copy2(src, dest)
 
 
 def wipe_cache_files(game_data_dir: Path) -> int:
+    """Delete ModuleManager's persistent cache files and return the count removed.
+
+    ModuleManager caches the processed config tree on disk so it can skip
+    re-parsing on subsequent launches.  After deploying a new DLL the old
+    cache may reference modules or patches that no longer exist, causing
+    subtle in-game bugs.  Wiping forces a clean reload from source configs.
+    """
     wipe_targets = [
         game_data_dir / "ModuleManager.ConfigCache",
         game_data_dir / "ModuleManager.ConfigCache.pre_update",
@@ -147,6 +219,7 @@ def wipe_cache_files(game_data_dir: Path) -> int:
 
 
 def main() -> int:
+    """Orchestrate the full build-and-deploy pipeline."""
     args = parse_args()
 
     repo_root = Path(__file__).resolve().parent
@@ -168,6 +241,10 @@ def main() -> int:
     if not target_path.exists():
         raise RuntimeError(f"Expected build output to exist: {target_path}")
 
+    # Why: ModuleManager historically shipped versioned DLL names such as
+    # ModuleManager.4.2.2.0.dll.  Leaving stale versioned copies alongside the
+    # new unversioned DLL causes KSP to load both, resulting in duplicate patches
+    # and unpredictable behaviour.
     for stale in game_data_dir.glob("ModuleManager.*.dll"):
         if stale.name != f"{args.project_name}.dll":
             print(f"Removing stale assembly {stale}")
