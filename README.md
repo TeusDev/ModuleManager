@@ -25,8 +25,18 @@ Do not bother Ialdabaoth about any problems with it.
 
 ## Dependencies
 
-- mono resgen2
-  - Fedora: `sudo dnf install mono-devel`
-- Mono C# Compiler
-  - Fedora: `sudo ln -s /usr/bin/mcs /usr/bin/gmcs`
+- Python 3
+- MSBuild (recommended) or dotnet SDK
+- KSP managed assemblies available via `KSPDIR` or `deploy.user.cfg`
+
+## Build And Deploy
+
+- Build and deploy to `KSPDIR` GameData:
+  - `python deploy.py`
+- Build and deploy with wipe of ModuleManager cache files:
+  - `python deploy.py --wipe`
+- Build only helper tasks:
+  - `python build.py info`
+  - `python build.py build`
+  - `python build.py zip`
 

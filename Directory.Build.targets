@@ -1,0 +1,5 @@
+<Project>
+  <Import
+    Project="$(MSBuildThisFileDirectory)packages\Microsoft.NETFramework.ReferenceAssemblies.net471.1.0.3\build\Microsoft.NETFramework.ReferenceAssemblies.net471.targets"
+    Condition="Exists('$(MSBuildThisFileDirectory)packages\Microsoft.NETFramework.ReferenceAssemblies.net471.1.0.3\build\Microsoft.NETFramework.ReferenceAssemblies.net471.targets')" />
+</Project>
