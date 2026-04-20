@@ -22,6 +22,7 @@ MSBUILD_FALLBACKS = [
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build and deploy ModuleManager")
+    parser.add_argument("--ksp-dir", default="")
     parser.add_argument("--build-configuration", default="Release")
     parser.add_argument("--project-name", default="ModuleManager")
     parser.add_argument("--skip-build", action="store_true")
@@ -33,7 +34,10 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def read_install_root(repo_root: Path) -> Path:
+def read_install_root(repo_root: Path, cli_ksp_dir: str = "") -> Path:
+    if cli_ksp_dir.strip():
+        return Path(cli_ksp_dir)
+
     env_kspdir = os.environ.get("KSPDIR")
     if env_kspdir:
         return Path(env_kspdir)
@@ -162,7 +166,7 @@ def main() -> int:
     project_dir = repo_root / args.project_name
     project_file = project_dir / f"{args.project_name}.csproj"
 
-    install_root = read_install_root(repo_root)
+    install_root = read_install_root(repo_root, args.ksp_dir)
     game_data_dir = install_root / "GameData"
 
     if not install_root.exists():
