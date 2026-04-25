@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "key": "modulemanager-deploy",
+  "name": "ModuleManager Deploy",
+  "description": "Checks that ModuleManager.dll is built and deployed to GameData, with no stale versioned copies present.",
+  "entry": "modulemanager_dmm_extension.py"
+}
