@@ -111,3 +111,7 @@ ModuleManager.csproj.user
 ModuleManager.*.dll
 
 .vs*
+
+# Python bytecode cache
+__pycache__/
+*.pyc
