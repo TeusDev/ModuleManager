@@ -108,6 +108,28 @@ function Invoke-Build {
     }
 }
 
+function Remove-OtherModuleManagerDlls {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$GameDataDir,
+        [Parameter(Mandatory = $true)]
+        [string]$KeepPath
+    )
+
+    # Matches the ModuleManager assembly and versioned variants mods bundle,
+    # e.g. ModuleManager.dll or ModuleManager.4.2.3.dll. Avoids unrelated assemblies.
+    $pattern = '^ModuleManager(\.\d+)+\.dll$|^ModuleManager\.dll$'
+    $keepFull = [System.IO.Path]::GetFullPath($KeepPath)
+
+    $stale = Get-ChildItem -Path $GameDataDir -Recurse -File -Filter "ModuleManager*.dll" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match $pattern -and $_.FullName -ne $keepFull }
+
+    foreach ($dll in $stale) {
+        Write-Host "Removing stale ModuleManager assembly: $($dll.FullName)"
+        Remove-Item $dll.FullName -Force
+    }
+}
+
 $installRoot = Get-InstallRoot
 $gameDataDir = Join-Path $installRoot "GameData"
 
@@ -127,6 +149,9 @@ $targetPath = Join-Path $targetDir "$ProjectName.dll"
 if (-not (Test-Path $targetPath)) {
     throw "Expected build output to exist: $targetPath"
 }
+
+$deployedDllPath = Join-Path $gameDataDir "$ProjectName.dll"
+Remove-OtherModuleManagerDlls -GameDataDir $gameDataDir -KeepPath $deployedDllPath
 
 Write-Host "Copying $targetPath to $gameDataDir"
 Copy-Item $targetPath $gameDataDir -Force
